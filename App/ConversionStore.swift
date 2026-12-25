@@ -329,23 +329,22 @@ final class ConversionStore {
         let prefix = (Bundle.main.bundleIdentifier ?? "xyz.batcomputer.ciadecrypter") + ".conversion."
         let id = prefix + UUID().uuidString
         backgroundID = id
-        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { [weak self] task in
+        // Swift checks the launch handler's MainActor isolation before its first statement.
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { [weak self] task in
             guard let task = task as? BGContinuedProcessingTask else { task.setTaskCompleted(success: false); return }
-            Task { @MainActor in
-                guard let self, self.isRunning, self.backgroundID == id else { task.setTaskCompleted(success: true); return }
-                self.background = task
-                task.progress.totalUnitCount = 1_000_000
-                task.expirationHandler = { [weak self] in
-                    Task { @MainActor in
-                        guard let self, self.backgroundID == id else { return }
-                        self.batch.pauseAll()
-                        self.persist()
-                        self.control?.interrupt()
-                        self.notice = "iOS stopped background processing. Completed files are safe; resume to continue."
-                    }
+            guard let self, self.isRunning, self.backgroundID == id else { task.setTaskCompleted(success: true); return }
+            self.background = task
+            task.progress.totalUnitCount = 1_000_000
+            task.expirationHandler = { @Sendable [weak self] in
+                Task { @MainActor in
+                    guard let self, self.backgroundID == id else { return }
+                    self.batch.pauseAll()
+                    self.persist()
+                    self.control?.interrupt()
+                    self.notice = "iOS stopped background processing. Completed files are safe; resume to continue."
                 }
-                self.updateBackground()
             }
+            self.updateBackground()
         }
         guard registered else { notice = "Background processing is unavailable. Keep the app open while converting."; return }
         let request = BGContinuedProcessingTaskRequest(identifier: id, title: "Converting CIA files", subtitle: "\(pendingCount) remaining")
